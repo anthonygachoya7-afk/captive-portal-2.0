@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Connect to Guest WiFi</title>
+<!--
+  Captive portal notes
+  - Fully self-contained: no external fonts, scripts or images, because guests
+    have no internet until they are authenticated.
+  - "Buy plan" talks to the backend (app.py): POST /api/pay sends the M-Pesa PIN prompt,
+    then this page polls GET /api/status/<ref> until the payment is confirmed.
+  - The gateway should open this page with optional query parameters:
+      ?ssid=Cafe-Guest&name=Cafe        branding
+      &mac=AA:BB:CC:DD:EE:FF&ip=10.0.0.5  client details (stored with the payment)
+      &login=http://gw.local/login&dst=https://example.com   where to post the voucher (MikroTik-style)
+  - Walled garden: the guest's phone must be able to reach this server BEFORE logging in.
+-->
+<style>
+  :root{
+    --purple:#6D28D9;
+    --purple-light:#8B5CF6;
+    --purple-deep:#4C1D95;
+    --tint:#F5F3FF;
+    --line:#DDD6F3;
+    --muted:#5B5670;
+    --danger:#B91C1C;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{min-height:100%}
+  html{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+  body{
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    color:#000;
+    background:
+      radial-gradient(900px 500px at 15% -10%, rgba(139,92,246,.45), transparent 60%),
+      radial-gradient(700px 500px at 100% 110%, rgba(109,40,217,.40), transparent 60%),
+      #000;
+    display:flex;align-items:center;justify-content:center;
+    padding:20px;line-height:1.5;
+  }
+  .shell{
+    width:100%;max-width:900px;min-height:540px;
+    display:grid;grid-template-columns:1fr 1fr;
+    border-radius:28px;overflow:hidden;background:#fff;
+    box-shadow:0 40px 90px rgba(76,29,149,.55);
+  }
+
+  /* Left: brand panel */
+  .brand{
+    background:linear-gradient(165deg,#000 0%,#14052e 100%);
+    color:#fff;padding:40px;display:flex;flex-direction:column;justify-content:space-between;
+    position:relative;overflow:hidden;
+  }
+  .brand::after{
+    content:"";position:absolute;width:340px;height:340px;border-radius:50%;
+    right:-120px;bottom:-140px;background:radial-gradient(circle,rgba(139,92,246,.55),transparent 70%);
+    pointer-events:none;
+  }
+  .logo{display:flex;align-items:center;gap:10px;font-weight:700;font-size:1.05rem;letter-spacing:.2px}
+  .logo i{width:30px;height:30px;border-radius:9px;background:var(--purple);display:grid;place-items:center}
+  .logo svg{width:18px;height:18px}
+  .signal{width:100%;max-width:260px;margin:24px auto}
+  .arc{fill:none;stroke:var(--purple-light);stroke-width:9;stroke-linecap:round;opacity:.22;transition:opacity .35s ease, stroke .35s ease}
+  .dot{fill:var(--purple-light);transition:fill .35s ease}
+  .signal.connecting .arc.on,
+  .signal.done .arc{opacity:1}
+  .signal.done .arc{stroke:#fff}
+  .signal.done .dot{fill:#fff}
+  .brand h1{font-size:2rem;line-height:1.15;font-weight:750;letter-spacing:-.02em;max-width:14ch}
+  .brand p{margin-top:12px;color:#CFC6EA;font-size:.95rem;max-width:32ch}
+  .ssid{margin-top:28px;font-size:.85rem;color:#CFC6EA;display:flex;align-items:center;gap:8px}
+  .ssid b{color:#fff;font-weight:600}
+  .live{width:8px;height:8px;border-radius:50%;background:#4ADE80}
+
+  /* Right: form panel */
+  .panel{padding:44px 40px;display:flex;flex-direction:column;justify-content:center}
+  .panel h2{font-size:1.5rem;letter-spacing:-.01em}
+  .sub{color:var(--muted);font-size:.95rem;margin:6px 0 24px}
+
+  .tabs{display:grid;grid-template-columns:repeat(2,1fr);background:var(--tint);border-radius:12px;padding:4px;margin-bottom:22px}
+  .tabs button{
+    border:0;background:transparent;padding:10px 4px;border-radius:9px;font:inherit;font-size:.9rem;font-weight:600;
+    color:var(--muted);cursor:pointer;transition:background .2s, color .2s;
+  }
+  .tabs button[aria-selected="true"]{background:#fff;color:var(--purple-deep);box-shadow:0 1px 4px rgba(76,29,149,.18)}
+
+  label.field{display:block;font-weight:600;font-size:.9rem;margin-bottom:6px}
+  input[type=text],input[type=email],input[type=tel]{
+    width:100%;padding:14px 16px;border:1.5px solid var(--line);border-radius:12px;font:inherit;
+    background:#fff;color:#000;transition:border-color .2s, box-shadow .2s;
+  }
+  input[type=text]::placeholder,input[type=email]::placeholder,input[type=tel]::placeholder{color:#9A93B3}
+  input[type=text]:focus,input[type=email]:focus,input[type=tel]:focus{outline:none;border-color:var(--purple);box-shadow:0 0 0 4px rgba(109,40,217,.15)}
+  .hint{font-size:.82rem;color:var(--muted);margin-top:6px}
+
+  .plans{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:18px}
+  .plan{position:relative;display:block;cursor:pointer}
+  .plan.wide{grid-column:1 / -1}
+  .plan input{position:absolute;opacity:0;inset:0;width:100%;height:100%;margin:0;cursor:pointer}
+  .plan .box{
+    display:flex;flex-direction:column;gap:2px;height:100%;padding:12px 14px;border:1.5px solid var(--line);
+    border-radius:14px;background:#fff;transition:border-color .2s, background .2s, box-shadow .2s;
+  }
+  .plan .box b{font-size:1.15rem;letter-spacing:-.01em}
+  .plan .box em{font-style:normal;font-weight:600;font-size:.9rem}
+  .plan .box small{color:var(--muted);font-size:.8rem}
+  .plan input:checked + .box{border-color:var(--purple);background:var(--tint);box-shadow:0 0 0 3px rgba(109,40,217,.15)}
+  .plan input:focus-visible + .box{outline:3px solid var(--purple-light);outline-offset:2px}
+  .plan.wide .box{background:#000;border-color:#000;color:#fff}
+  .plan.wide .box small{color:#CFC6EA}
+  .plan.wide input:checked + .box{background:var(--purple-deep);border-color:var(--purple-light);box-shadow:0 0 0 3px rgba(139,92,246,.35)}
+  .plan .tag{position:absolute;top:10px;right:12px;background:var(--purple-light);color:#fff;font-size:.72rem;font-weight:700;padding:3px 9px;border-radius:99px}
+
+  .terms{display:flex;gap:10px;align-items:flex-start;margin:18px 0 20px;font-size:.88rem;color:var(--muted)}
+  .terms input{width:18px;height:18px;margin-top:2px;accent-color:var(--purple);flex:none}
+  .terms a{color:var(--purple);font-weight:600}
+
+  .connect{
+    width:100%;border:0;border-radius:12px;padding:15px;font:inherit;font-weight:700;font-size:1rem;
+    background:var(--purple);color:#fff;cursor:pointer;transition:background .2s, transform .1s;
+  }
+  .connect:hover{background:var(--purple-deep)}
+  .connect:active{transform:scale(.99)}
+  .connect:disabled{background:#A99BD6;cursor:progress}
+  :focus-visible{outline:3px solid var(--purple-light);outline-offset:2px}
+
+  .error{color:var(--danger);font-size:.88rem;margin-top:12px;min-height:1.3em}
+
+  .foot{margin-top:22px;font-size:.8rem;color:var(--muted)}
+
+  /* Waiting for the M-Pesa PIN */
+  .wait{text-align:center}
+  .pulse{display:flex;gap:8px;justify-content:center;margin:4px 0 20px}
+  .pulse span{width:12px;height:12px;border-radius:50%;background:var(--purple);animation:pulse 1.2s infinite ease-in-out}
+  .pulse span:nth-child(2){animation-delay:.2s}
+  .pulse span:nth-child(3){animation-delay:.4s}
+  @keyframes pulse{0%,80%,100%{transform:scale(.6);opacity:.4}40%{transform:scale(1);opacity:1}}
+  .wait .sub{margin-bottom:8px}
+  .steps{list-style:none;text-align:left;margin:16px auto;max-width:330px;counter-reset:s}
+  .steps li{counter-increment:s;display:flex;gap:12px;align-items:flex-start;margin:10px 0;font-size:.92rem}
+  .steps li::before{content:counter(s);flex:none;width:24px;height:24px;border-radius:50%;background:var(--tint);color:var(--purple-deep);font-weight:700;font-size:.8rem;display:grid;place-items:center}
+  .timer{color:var(--muted);font-size:.88rem;margin:6px 0 16px}
+  .ghost{border:1.5px solid var(--line);background:#fff;color:var(--purple-deep);border-radius:12px;padding:11px 16px;font:inherit;font-weight:600;font-size:.92rem;cursor:pointer;margin:4px}
+  .ghost:hover{background:var(--tint)}
+
+  /* Success */
+  .success{text-align:center}
+  .tick{width:72px;height:72px;border-radius:50%;background:#000;display:grid;place-items:center;margin:0 auto 20px}
+  .tick svg{width:34px;height:34px}
+  .tick path{stroke-dasharray:40;stroke-dashoffset:40;animation:draw .5s .15s ease forwards}
+  @keyframes draw{to{stroke-dashoffset:0}}
+  .success h2{margin-bottom:8px}
+  .success .sub{margin-bottom:20px}
+  .voucher{margin:0 0 20px;padding:12px 14px;background:var(--tint);border-radius:12px;font-size:.9rem;color:var(--purple-deep)}
+  .voucher b{font-family:ui-monospace,Menlo,Consolas,monospace;letter-spacing:.5px}
+  .success a.connect{display:block;text-decoration:none}
+  [hidden]{display:none !important}
+
+  @media (max-width:760px){
+    .shell{grid-template-columns:1fr;min-height:0}
+    .brand{padding:28px}
+    .signal{max-width:150px;margin:16px 0}
+    .brand h1{font-size:1.6rem}
+    .ssid{margin-top:16px}
+    .panel{padding:30px 24px}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *{transition:none !important;animation:none !important}
+    .tick path{stroke-dashoffset:0}
+  }
+</style>
+</head>
+<body>
+<main class="shell">
+
+  <section class="brand">
+    <div class="logo">
+      <i aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1" fill="#fff"/></svg>
+      </i>
+      <span id="brandName">Guest WiFi</span>
+    </div>
+
+    <div>
+      <svg id="signal" class="signal" viewBox="0 0 200 140" aria-hidden="true">
+        <path class="arc a3" d="M39.2 69.2 A86 86 0 0 1 160.8 69.2"/>
+        <path class="arc a2" d="M59 89 A58 58 0 0 1 141 89"/>
+        <path class="arc a1" d="M78.8 108.8 A30 30 0 0 1 121.2 108.8"/>
+        <circle class="dot" cx="100" cy="130" r="7"/>
+      </svg>
+      <h1>Welcome. Let’s get you online.</h1>
+      <p>Free internet for our guests. Fair-use limits apply so everyone stays connected.</p>
+      <div class="ssid"><span class="live" aria-hidden="true"></span><span>Network <b id="ssidName">Guest-WiFi</b></span></div>
+    </div>
+  </section>
+
+  <section class="panel" aria-live="polite">
+
+    <div id="formView">
+      <h2>Connect to the internet</h2>
+      <p class="sub">Choose how you want to sign in.</p>
+
+      <div class="tabs" role="tablist" aria-label="Sign-in method">
+        <button type="button" role="tab" id="tab-code" aria-selected="true" data-mode="code">Access code</button>
+        <button type="button" role="tab" id="tab-plan" aria-selected="false" data-mode="plan">Buy plan</button>
+      </div>
+
+      <form id="loginForm" action="#" method="post" novalidate>
+        <div id="codeField">
+          <label class="field" for="code">Access code</label>
+          <input type="text" id="code" name="code" placeholder="e.g. PURPLE-2048" autocomplete="off" autocapitalize="characters">
+          <p class="hint">Ask the front desk if you don’t have a code.</p>
+        </div>
+
+        <div id="planField" hidden>
+          <div class="plans" role="radiogroup" aria-label="Choose a plan">
+            <label class="plan"><input type="radio" name="plan" value="10" data-label="1 hour" checked><span class="box"><b>KSh 10</b><em>1 hour</em><small>Unlimited data</small></span></label>
+            <label class="plan"><input type="radio" name="plan" value="25" data-label="3 hours"><span class="box"><b>KSh 25</b><em>3 hours</em><small>Unlimited data</small></span></label>
+            <label class="plan"><input type="radio" name="plan" value="50" data-label="24 hours"><span class="box"><b>KSh 50</b><em>24 hours</em><small>Unlimited data</small></span></label>
+            <label class="plan"><input type="radio" name="plan" value="200" data-label="7 days"><span class="box"><b>KSh 200</b><em>7 days</em><small>Unlimited data</small></span></label>
+            <label class="plan wide"><input type="radio" name="plan" value="549" data-label="30 days"><span class="box"><b>KSh 549</b><em>30 days, monthly</em><small>Unlimited data for the whole month</small></span><span class="tag">Best value</span></label>
+          </div>
+          <label class="field" for="phone">M-Pesa number</label>
+          <input type="tel" id="phone" name="phone" placeholder="0712 345 678" autocomplete="tel" inputmode="tel">
+          <p class="hint">You’ll get an M-Pesa prompt on this number. Enter your PIN to pay.</p>
+        </div>
+
+        <label class="terms">
+          <input type="checkbox" id="agree" name="agree">
+          <span>I agree to the <a href="#terms">terms of use</a> and acceptable use policy.</span>
+        </label>
+
+        <button class="connect" type="submit" id="connectBtn">Connect</button>
+        <p class="error" id="error" role="alert"></p>
+      </form>
+
+      <p class="foot">Trouble connecting? Ask a team member for help.</p>
+    </div>
+
+    <div id="waitView" class="wait" hidden>
+      <div class="pulse" aria-hidden="true"><span></span><span></span><span></span></div>
+      <h2>Check your phone</h2>
+      <p class="sub" id="waitMsg">We sent an M-Pesa prompt to your phone.</p>
+      <ol class="steps">
+        <li>An M-Pesa pop-up appears on your phone.</li>
+        <li>Check the amount, then enter your M-Pesa PIN.</li>
+        <li>You’ll be connected here automatically.</li>
+      </ol>
+      <p class="timer" id="waitTimer" aria-live="off"></p>
+      <button type="button" class="ghost" id="retryBtn" hidden>I didn’t get a prompt</button>
+      <button type="button" class="ghost" id="cancelBtn">Cancel</button>
+    </div>
+
+    <div id="doneView" class="success" hidden>
+      <div class="tick" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+      </div>
+      <h2 id="doneTitle">You’re connected</h2>
+      <p class="sub" id="doneMsg">Your session is active. You can close this page and start browsing.</p>
+      <p class="voucher" id="voucher" hidden>Your voucher (keep it in case you get disconnected):<br><b id="vUser"></b> / <b id="vPass"></b></p>
+      <a class="connect" href="https://www.google.com" id="continueLink">Start browsing</a>
+    </div>
+
+  </section>
+</main>
+
+<!-- Used to hand the voucher to the WiFi gateway (MikroTik-style login). Action is set from ?login= -->
+<form id="gwForm" method="post" hidden>
+  <input type="hidden" name="username"><input type="hidden" name="password"><input type="hidden" name="dst"><input type="hidden" name="popup" value="true">
+</form>
+
+<script>
+(function(){
+  var $ = function(id){return document.getElementById(id)};
+  var API = window.PORTAL_API || '';              // same server by default
+  var mode = 'code';
+  var tabs = document.querySelectorAll('.tabs button');
+  var timers = {poll:null, tick:null};
+  var waitStarted = 0;
+
+  // Optional: set the network and venue names from the URL, e.g. ?ssid=Cafe-Guest&name=Cafe
+  var q = new URLSearchParams(location.search);
+  if(q.get('ssid')) $('ssidName').textContent = q.get('ssid');
+  if(q.get('name')) $('brandName').textContent = q.get('name');
+
+  function show(view){
+    ['formView','waitView','doneView'].forEach(function(v){ $(v).hidden = v !== view; });
+  }
+
+  function setMode(m){
+    mode = m;
+    tabs.forEach(function(t){t.setAttribute('aria-selected', t.dataset.mode === m)});
+    $('codeField').hidden = m !== 'code';
+    $('planField').hidden = m !== 'plan';
+    $('error').textContent = '';
+    updateBtn();
+    if(m === 'code') $('code').focus();
+  }
+
+  function plan(){return document.querySelector('input[name=plan]:checked')}
+  function updateBtn(){
+    $('connectBtn').textContent = mode === 'plan' ? 'Pay KSh ' + plan().value + ' with M-Pesa' : 'Connect';
+  }
+  document.querySelectorAll('input[name=plan]').forEach(function(r){r.addEventListener('change', updateBtn)});
+  tabs.forEach(function(t){t.addEventListener('click', function(){setMode(t.dataset.mode)})});
+
+  function validate(){
+    if(mode === 'code'){
+      if($('code').value.trim().length < 4) return 'Enter your access code. It has at least 4 characters.';
+    } else if(mode === 'plan'){
+      if(!/^(?:\+?254|0)[17]\d{8}$/.test($('phone').value.replace(/[\s-]/g,''))) return 'Enter a valid M-Pesa number, like 0712 345 678.';
+    }
+    if(!$('agree').checked) return 'Tick the box to accept the terms of use.';
+    return '';
+  }
+
+  var sig = $('signal');
+  function signalOn(){
+    sig.classList.remove('done'); sig.classList.add('connecting');
+    ['a1','a2','a3'].forEach(function(c, i){
+      setTimeout(function(){ sig.querySelector('.'+c).classList.add('on') }, 300 + i*450);
+    });
+  }
+  function signalOff(){
+    sig.classList.remove('connecting');
+    sig.querySelectorAll('.arc').forEach(function(a){a.classList.remove('on')});
+  }
+
+  function stopTimers(){ clearTimeout(timers.poll); clearInterval(timers.tick); }
+
+  function backToForm(msg){
+    stopTimers(); signalOff(); show('formView');
+    var btn = $('connectBtn'); btn.disabled = false; updateBtn();
+    $('error').textContent = msg || '';
+  }
+
+  /* ---------- Access code (still simulated: add /api/redeem on the backend when you need it) ---------- */
+  function connectWithCode(){
+    var btn = $('connectBtn');
+    btn.disabled = true; btn.textContent = 'Connecting…';
+    signalOn();
+    setTimeout(function(){
+      signalOff(); sig.classList.add('done');
+      $('doneMsg').textContent = 'Your session is active. You can close this page and start browsing.';
+      show('doneView');
+    }, 2000);
+  }
+
+  /* ---------- Buy plan: real M-Pesa prompt ---------- */
+  function maskPhone(p){
+    p = p.replace(/[\s-]/g,'').replace(/^\+?254/,'0');
+    return p.slice(0,4) + ' *** ' + p.slice(-3);
+  }
+
+  async function startPayment(){
+    var btn = $('connectBtn'), chosen = plan();
+    var phone = $('phone').value.replace(/[\s-]/g,'');
+    btn.disabled = true; btn.textContent = 'Sending M-Pesa prompt…';
+    signalOn();
+    try{
+      var res = await fetch(API + '/api/pay', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({phone:phone, plan:chosen.value, mac:q.get('mac')||'', ip:q.get('ip')||''})
+      });
+      var data = await res.json().catch(function(){return {}});
+      if(!res.ok) throw new Error(data.error || 'Could not send the M-Pesa prompt. Please try again.');
+      $('waitMsg').textContent = 'We sent a prompt for KSh ' + chosen.value + ' to ' + maskPhone(phone) + '.';
+      $('retryBtn').hidden = true;
+      show('waitView');
+      poll(data.ref);
+    }catch(err){
+      backToForm(err.message || 'Something went wrong. Please try again.');
+    }
+  }
+
+  function poll(ref){
+    stopTimers();
+    waitStarted = Date.now();
+    timers.tick = setInterval(function(){
+      var s = Math.floor((Date.now() - waitStarted)/1000);
+      $('waitTimer').textContent = 'Waiting for confirmation… ' + Math.floor(s/60) + ':' + String(s%60).padStart(2,'0') + ' (the prompt expires after about 90 seconds)';
+    }, 1000);
+
+    (function next(){
+      timers.poll = setTimeout(async function(){
+        try{
+          var r = await fetch(API + '/api/status/' + encodeURIComponent(ref));
+          var d = await r.json();
+          if(d.status === 'paid')   return paid(d);
+          if(d.status === 'failed') return backToForm(d.message || 'The payment was not completed. Please try again.');
+        }catch(e){ /* network blip: keep trying */ }
+        var secs = (Date.now() - waitStarted)/1000;
+        if(secs > 150) return backToForm('We could not confirm your payment yet. If M-Pesa took your money, ask the front desk and quote reference ' + ref.slice(0,8) + '.');
+        if(secs > 45) $('retryBtn').hidden = false;
+        next();
+      }, 3000);
+    })();
+  }
+
+  function paid(d){
+    stopTimers(); signalOff(); sig.classList.add('done');
+    if(d.provisioned){
+      $('doneTitle').textContent = 'You’re connected';
+      $('doneMsg').textContent = 'Payment received' + (d.receipt ? ' (receipt ' + d.receipt + ')' : '') + '. Your ' + d.plan + ' plan is active, so you can close this page and start browsing.';
+      if(d.username){ $('vUser').textContent = d.username; $('vPass').textContent = d.password; $('voucher').hidden = false; }
+      $('continueLink').hidden = false;
+      show('doneView');
+      grantAccess(d);
+    } else {
+      $('doneTitle').textContent = 'Payment received';
+      $('doneMsg').textContent = 'We got your payment' + (d.receipt ? ' (receipt ' + d.receipt + ')' : '') + ' but could not switch on your internet automatically. Please show this screen to the front desk.';
+      $('continueLink').hidden = true;
+      show('doneView');
+    }
+  }
+
+  // Hand the voucher to the gateway so it logs the guest in (MikroTik-style POST). Skipped when ?login= is absent.
+  function grantAccess(d){
+    var loginUrl = q.get('login');
+    if(!loginUrl || !/^https?:\/\//i.test(loginUrl) || !d.username) return;
+    setTimeout(function(){
+      var f = $('gwForm');
+      f.action = loginUrl;
+      f.elements.username.value = d.username;
+      f.elements.password.value = d.password;
+      f.elements.dst.value = q.get('dst') || 'https://www.google.com';
+      f.submit();
+    }, 2500);
+  }
+
+  $('retryBtn').addEventListener('click', function(){
+    backToForm('Make sure the phone is on, has network, and no other M-Pesa prompt is open. Wait 30 seconds, then try again.');
+  });
+  $('cancelBtn').addEventListener('click', function(){ backToForm(''); });
+
+  $('loginForm').addEventListener('submit', function(e){
+    e.preventDefault();
+    var msg = validate();
+    $('error').textContent = msg;
+    if(msg) return;
+    if(mode === 'plan') startPayment(); else connectWithCode();
+  });
+})();
+</script>
+</body>
+</html>
